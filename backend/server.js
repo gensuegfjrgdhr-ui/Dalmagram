@@ -111,13 +111,26 @@ app.get("/me", requireAuth, async (req, res, next) => {
 });
 
 
+app.patch("/me", requireAuth, async (req, res, next) => {
+  try {
+    const displayName = String(req.body.displayName || "").trim();
+    if (!displayName || displayName.length > 40) return res.status(400).json({ error: "Имя должно содержать от 1 до 40 символов." });
+    const result = await pool.query(
+      "UPDATE users SET display_name=$1 WHERE id=$2 RETURNING id, username, display_name, created_at",
+      [displayName, req.auth.sub]
+    );
+    if (!result.rows[0]) return res.status(404).json({ error: "Аккаунт не найден." });
+    res.json({ user: publicUser(result.rows[0]) });
+  } catch (error) { next(error); }
+});
+
 app.get("/users/search", requireAuth, async (req, res, next) => {
   try {
-    const q = String(req.query.q || "").trim().replace(/^@/, "").toLowerCase();
+    const q = String(req.query.q || "").trim().replace(/^@/, "").toLowerCase().replace(/[^a-z0-9_]/g, "");
     if (q.length < 2) return res.json({ users: [] });
     const result = await pool.query(
       "SELECT id, username, display_name, created_at FROM users WHERE username LIKE $1 AND id <> $2 ORDER BY username LIMIT 20",
-      [q.replace(/[\\%_]/g, "\\app.use((error, _req, res, _next) => {") + "%", req.auth.sub]
+      [q + "%", req.auth.sub]
     );
     res.json({ users: result.rows.map(publicUser) });
   } catch (error) { next(error); }
@@ -206,7 +219,41 @@ app.use((error, _req, res, _next) => {
   res.status(500).json({ error: "Внутренняя ошибка сервера." });
 });
 
-pool.query("SELECT 1").then(() => {
+const initSql = `
+CREATE TABLE IF NOT EXISTS users (
+  id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  username VARCHAR(24) NOT NULL UNIQUE,
+  display_name VARCHAR(40) NOT NULL,
+  password_hash VARCHAR(100) NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  CONSTRAINT users_username_format CHECK (username ~ '^[a-z0-9_]{3,24}
+  app.listen(port, "0.0.0.0", () => console.log("Dalmagram API listening on " + port));
+}).catch((error) => {
+  console.error("Database connection failed:", error.message);
+  process.exit(1);
+});)
+);
+CREATE TABLE IF NOT EXISTS conversations (
+  id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE TABLE IF NOT EXISTS conversation_members (
+  conversation_id BIGINT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+  user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  joined_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  PRIMARY KEY (conversation_id, user_id)
+);
+CREATE TABLE IF NOT EXISTS messages (
+  id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  conversation_id BIGINT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+  sender_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  body VARCHAR(4000) NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS conversation_members_user_idx ON conversation_members(user_id, conversation_id);
+CREATE INDEX IF NOT EXISTS messages_conversation_created_idx ON messages(conversation_id, created_at);
+`;
+pool.query(initSql).then(() => {
   app.listen(port, "0.0.0.0", () => console.log("Dalmagram API listening on " + port));
 }).catch((error) => {
   console.error("Database connection failed:", error.message);
