@@ -1,15 +1,17 @@
-# Dalmagram — Android starter
+# Dalmagram
 
-Первый исходный проект Android-приложения Dalmagram на Kotlin и Jetpack Compose.
+Android messaging app project (Kotlin + Jetpack Compose) with a separate Node.js/PostgreSQL authentication API.
 
-## Уже есть в стартовом макете
-- Русский интерфейс и фирменное название Dalmagram.
-- Главный экран списка чатов.
-- Демонстрационные диалоги и локальная отправка текста внутри открытого экрана.
-- Нижняя навигация: чаты, каналы, профиль.
+## Current development stage
+- Android registration/login screens using username + password (no phone/email fields).
+- Backend API source with bcrypt password hashing, JWT sessions, rate limiting, and PostgreSQL schema.
+- Initial chat UI prototype remains a placeholder; realtime private/group messaging, media, push notifications, channels, and calls are not implemented yet.
 
-## Пока не подключено
-Это UI-прототип, а не работающий сетевой мессенджер. Нет серверной регистрации, синхронизации сообщений, базы данных, загрузки файлов, push-уведомлений и реальных звонков. Следующим этапом подключается backend, защищённая авторизация по никнейму и паролю, realtime-сообщения и хранилище файлов.
+## Project folders
+- `app/` — Android app.
+- `backend/` — authentication API and SQL schema.
 
-## Сборка
-Открой папку проекта в Android Studio, дождись синхронизации Gradle и запусти конфигурацию `app` на Android-устройстве или эмуляторе. Для сборки нужен Android SDK 35 и JDK 17.
+## Setup
+See [backend/README.md](backend/README.md). Set the Android `API_BASE_URL` in `app/build.gradle.kts` to the deployed HTTPS API URL before building a usable APK.
+
+Do not publish until recovery codes, privacy policy, account deletion, abuse reporting, and production monitoring are added.

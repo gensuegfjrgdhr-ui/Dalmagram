@@ -4,23 +4,33 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.filled.ChatBubble
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONObject
+import java.io.IOException
+import java.util.concurrent.TimeUnit
 
 private val Ink = Color(0xFF17233C)
 private val Blue = Color(0xFF3978F6)
@@ -34,124 +44,163 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+private data class AuthResult(val token: String, val username: String)
+
+private object DalmagramApi {
+    private val client = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
+        .build()
+    private val jsonType = "application/json; charset=utf-8".toMediaType()
+
+    suspend fun authenticate(register: Boolean, username: String, password: String, displayName: String): AuthResult =
+        withContext(Dispatchers.IO) {
+            val payload = JSONObject()
+                .put("username", username.trim().lowercase())
+                .put("password", password)
+            if (register) payload.put("displayName", displayName.trim())
+            val endpoint = if (register) "/auth/register" else "/auth/login"
+            val base = BuildConfig.API_BASE_URL.trimEnd('/')
+            if (base.contains("YOUR-DALMAGRAM-API")) {
+                throw IOException("Сервер ещё не подключён. Сначала нужно развернуть backend и указать его адрес.")
+            }
+            val request = Request.Builder()
+                .url(base + endpoint)
+                .post(payload.toString().toRequestBody(jsonType))
+                .build()
+            client.newCall(request).execute().use { response ->
+                val body = response.body?.string().orEmpty()
+                val data = try { JSONObject(body) } catch (_: Exception) { JSONObject() }
+                if (!response.isSuccessful) {
+                    throw IOException(data.optString("error").ifBlank { "Ошибка сервера (" + response.code + ")" })
+                }
+                val token = data.optString("token")
+                if (token.isBlank()) throw IOException("Сервер не вернул токен входа.")
+                AuthResult(token, data.optString("username", username))
+            }
+        }
+}
+
 @Composable
 fun DalmagramApp() {
-    var tab by remember { mutableStateOf(0) }
-    var selectedChat by remember { mutableStateOf<Chat?>(null) }
+    var session by remember { mutableStateOf<AuthResult?>(null) }
     MaterialTheme(colorScheme = lightColorScheme(primary = Blue, background = Pale, surface = Color.White)) {
-        if (selectedChat != null) {
-            ChatScreen(chat = selectedChat!!, onBack = { selectedChat = null })
+        if (session == null) {
+            AuthScreen(onAuthenticated = { session = it })
         } else {
-            Scaffold(
-                containerColor = Pale,
-                bottomBar = {
-                    NavigationBar(containerColor = Color.White) {
-                        NavigationBarItem(selected = tab == 0, onClick = { tab = 0 }, icon = { Icon(Icons.Default.ChatBubble, null) }, label = { Text("Чаты") })
-                        NavigationBarItem(selected = tab == 1, onClick = { tab = 1 }, icon = { Icon(Icons.Default.Campaign, null) }, label = { Text("Каналы") })
-                        NavigationBarItem(selected = tab == 2, onClick = { tab = 2 }, icon = { Icon(Icons.Default.Person, null) }, label = { Text("Профиль") })
-                    }
-                }
-            ) { padding ->
-                when (tab) {
-                    0 -> ChatsScreen(Modifier.padding(padding), onOpen = { selectedChat = it })
-                    1 -> PlaceholderScreen("Каналы", "Здесь будут каналы Dalmagram")
-                    else -> PlaceholderScreen("Профиль", "Твой профиль и настройки")
-                }
-            }
+            HomeScreen(username = session!!.username, onLogout = { session = null })
         }
     }
 }
 
-data class Chat(val name: String, val message: String, val time: String, val initials: String, val color: Color, val unread: Int = 0)
-
-private val sampleChats = listOf(
-    Chat("Команда Dalmagram", "Добро пожаловать! Это начало проекта.", "12:42", "D", Color(0xFF4F83F1), 2),
-    Chat("Аня", "Отправила тебе стикер", "11:18", "А", Color(0xFFE58A9B)),
-    Chat("Илья", "Давай созвонимся позже", "Вчера", "И", Color(0xFF48A995)),
-    Chat("Любимые мемы", "Макс: ахахах", "Вт", "М", Color(0xFFAA83D8), 5)
-)
-
 @Composable
-fun ChatsScreen(modifier: Modifier = Modifier, onOpen: (Chat) -> Unit) {
-    Column(modifier.fillMaxSize()) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 18.dp), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("Dalmagram", color = Ink, fontSize = 27.sp, fontWeight = FontWeight.ExtraBold)
-                Text("Общайся свободно", color = Muted, fontSize = 13.sp)
+private fun AuthScreen(onAuthenticated: (AuthResult) -> Unit) {
+    var register by remember { mutableStateOf(true) }
+    var username by remember { mutableStateOf("") }
+    var displayName by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf("") }
+    val scope = rememberCoroutineScope()
+
+    Box(Modifier.fillMaxSize().background(Pale).padding(24.dp), contentAlignment = Alignment.Center) {
+        Column(
+            Modifier.fillMaxWidth().background(Color.White, RoundedCornerShape(28.dp)).padding(24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Box(Modifier.size(64.dp).background(Blue, RoundedCornerShape(22.dp)), contentAlignment = Alignment.Center) {
+                Icon(Icons.Default.ChatBubble, null, tint = Color.White, modifier = Modifier.size(32.dp))
             }
-            IconButton(onClick = {}) { Icon(Icons.Default.Search, "Поиск", tint = Ink) }
-            IconButton(onClick = {}) { Icon(Icons.Default.Edit, "Новое сообщение", tint = Blue) }
-        }
-        Surface(Modifier.fillMaxWidth().padding(horizontal = 16.dp), shape = RoundedCornerShape(18.dp), color = Color.White) {
-            Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Default.Search, null, tint = Muted)
-                Spacer(Modifier.width(10.dp))
-                Text("Поиск по чатам и людям", color = Muted, fontSize = 14.sp)
+            Spacer(Modifier.height(16.dp))
+            Text("Dalmagram", color = Ink, fontSize = 29.sp, fontWeight = FontWeight.ExtraBold)
+            Text("Общайся свободно", color = Muted, fontSize = 14.sp)
+            Spacer(Modifier.height(26.dp))
+            Text(if (register) "Создать аккаунт" else "С возвращением", color = Ink, fontSize = 21.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(16.dp))
+            OutlinedTextField(
+                value = username, onValueChange = { username = it; error = "" },
+                modifier = Modifier.fillMaxWidth(), singleLine = true,
+                label = { Text("Никнейм") }, leadingIcon = { Icon(Icons.Default.Person, null) },
+                placeholder = { Text("например, damir_01") }
+            )
+            if (register) {
+                Spacer(Modifier.height(10.dp))
+                OutlinedTextField(
+                    value = displayName, onValueChange = { displayName = it },
+                    modifier = Modifier.fillMaxWidth(), singleLine = true,
+                    label = { Text("Отображаемое имя") }
+                )
             }
-        }
-        Text("Все сообщения", Modifier.padding(start = 20.dp, top = 24.dp, bottom = 10.dp), color = Ink, fontWeight = FontWeight.Bold, fontSize = 17.sp)
-        LazyColumn(contentPadding = PaddingValues(bottom = 16.dp)) {
-            items(sampleChats) { chat ->
-                Row(Modifier.fillMaxWidth().clickable { onOpen(chat) }.padding(horizontal = 18.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.size(54.dp).clip(CircleShape).background(chat.color), contentAlignment = Alignment.Center) {
-                        Text(chat.initials, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 21.sp)
-                    }
-                    Spacer(Modifier.width(13.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(chat.name, color = Ink, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
-                        Spacer(Modifier.height(4.dp))
-                        Text(chat.message, color = Muted, fontSize = 13.sp, maxLines = 1)
-                    }
-                    Column(horizontalAlignment = Alignment.End) {
-                        Text(chat.time, color = Muted, fontSize = 11.sp)
-                        if (chat.unread > 0) {
-                            Spacer(Modifier.height(7.dp))
-                            Box(Modifier.clip(CircleShape).background(Blue).padding(horizontal = 7.dp, vertical = 3.dp)) {
-                                Text(chat.unread.toString(), color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(10.dp))
+            OutlinedTextField(
+                value = password, onValueChange = { password = it; error = "" },
+                modifier = Modifier.fillMaxWidth(), singleLine = true,
+                label = { Text("Пароль") }, leadingIcon = { Icon(Icons.Default.Lock, null) },
+                visualTransformation = PasswordVisualTransformation(),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password)
+            )
+            Spacer(Modifier.height(10.dp))
+            Text(
+                "Регистрация без номера телефона и электронной почты.",
+                color = Muted, fontSize = 12.sp
+            )
+            if (error.isNotBlank()) {
+                Spacer(Modifier.height(10.dp))
+                Text(error, color = MaterialTheme.colorScheme.error, fontSize = 13.sp)
+            }
+            Spacer(Modifier.height(18.dp))
+            Button(
+                onClick = {
+                    error = ""
+                    if (!username.matches(Regex("[a-zA-Z0-9_]{3,24}"))) {
+                        error = "Никнейм: 3–24 символа, латинские буквы, цифры и _."
+                    } else if (password.length < 10) {
+                        error = "Пароль должен содержать минимум 10 символов."
+                    } else if (register && displayName.isBlank()) {
+                        error = "Введи отображаемое имя."
+                    } else {
+                        busy = true
+                        scope.launch {
+                            try {
+                                val result = DalmagramApi.authenticate(register, username, password, displayName)
+                                onAuthenticated(result)
+                            } catch (e: Exception) {
+                                error = e.message ?: "Не удалось подключиться."
+                            } finally {
+                                busy = false
                             }
                         }
                     }
-                }
+                },
+                modifier = Modifier.fillMaxWidth().height(52.dp),
+                enabled = !busy,
+                shape = RoundedCornerShape(16.dp)
+            ) {
+                if (busy) CircularProgressIndicator(Modifier.size(20.dp), color = Color.White, strokeWidth = 2.dp)
+                else Text(if (register) "Зарегистрироваться" else "Войти", fontWeight = FontWeight.Bold)
             }
+            TextButton(onClick = { register = !register; error = "" }) {
+                Text(if (register) "Уже есть аккаунт? Войти" else "Нет аккаунта? Создать")
+            }
+            Text("Пароль никому не показывается. Не используй пароль от других сервисов.", color = Muted, fontSize = 11.sp)
         }
     }
 }
 
 @Composable
-fun ChatScreen(chat: Chat, onBack: () -> Unit) {
-    var message by remember { mutableStateOf("") }
-    var sent by remember { mutableStateOf(listOf<String>()) }
-    Column(Modifier.fillMaxSize().background(Pale)) {
-        Row(Modifier.fillMaxWidth().background(Color.White).padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, "Назад") }
-            Column(Modifier.weight(1f)) {
-                Text(chat.name, color = Ink, fontWeight = FontWeight.Bold)
-                Text("был(а) недавно", color = Muted, fontSize = 11.sp)
-            }
-            IconButton(onClick = {}) { Icon(Icons.Default.Call, "Позвонить", tint = Blue) }
-            IconButton(onClick = {}) { Icon(Icons.Default.MoreVert, "Ещё") }
-        }
-        Column(Modifier.weight(1f).fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.Bottom) {
-            Text("Это начало вашей переписки", Modifier.align(Alignment.CenterHorizontally).padding(bottom = 16.dp), color = Muted, fontSize = 12.sp)
-            sent.forEach { msg ->
-                Text(msg, Modifier.align(Alignment.End).padding(vertical = 4.dp).clip(RoundedCornerShape(16.dp)).background(Blue).padding(12.dp), color = Color.White)
+private fun HomeScreen(username: String, onLogout: () -> Unit) {
+    Column(Modifier.fillMaxSize().background(Pale).padding(22.dp)) {
+        Text("Dalmagram", color = Ink, fontSize = 28.sp, fontWeight = FontWeight.ExtraBold)
+        Text("Привет, @" + username, color = Muted)
+        Spacer(Modifier.height(28.dp))
+        Surface(color = Color.White, shape = RoundedCornerShape(22.dp), modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(20.dp)) {
+                Text("Аккаунт создан", color = Ink, fontSize = 19.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(8.dp))
+                Text("Авторизация прошла успешно. Следующий этап — подключить реальные личные и групповые чаты.", color = Muted)
             }
         }
-        Row(Modifier.fillMaxWidth().background(Color.White).padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = {}) { Icon(Icons.Default.AttachFile, "Прикрепить", tint = Muted) }
-            OutlinedTextField(value = message, onValueChange = { message = it }, modifier = Modifier.weight(1f), placeholder = { Text("Сообщение…") }, shape = RoundedCornerShape(24.dp), singleLine = true)
-            IconButton(onClick = { if (message.isNotBlank()) { sent = sent + message.trim(); message = "" } }) { Icon(Icons.Default.Send, "Отправить", tint = Blue) }
-        }
-    }
-}
-
-@Composable
-fun PlaceholderScreen(title: String, subtitle: String) {
-    Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(title, fontSize = 26.sp, fontWeight = FontWeight.Bold, color = Ink)
-        Spacer(Modifier.height(8.dp))
-        Text(subtitle, color = Muted)
-        Spacer(Modifier.height(12.dp))
-        Text("Раздел появится в следующих версиях", color = Blue, fontSize = 13.sp)
+        Spacer(Modifier.weight(1f))
+        OutlinedButton(onClick = onLogout, modifier = Modifier.fillMaxWidth()) { Text("Выйти из аккаунта") }
     }
 }
