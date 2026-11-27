@@ -31,7 +31,12 @@ jobs:
           const vm = require("vm");
           for (const file of ["web/index.html", "web/messenger.html"]) {
             const html = fs.readFileSync(file, "utf8");
-            const scripts = [...html.matchAll(/<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/gi)];
+            for (const part of html.split("<script").slice(1)) {
+            const pieces = part.split(">");
+            const tag = pieces.shift() || "";
+            const code = pieces.join(">").split("</script>")[0];
+            if (!tag.includes("src=") && code.trim()) new vm.Script(code, { filename: file });
+          }
             for (const [index, match] of scripts.entries()) {
               if (match[1].trim()) new vm.Script(match[1], { filename: file + "#script-" + index });
             }
