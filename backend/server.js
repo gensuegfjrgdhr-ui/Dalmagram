@@ -110,6 +110,97 @@ app.get("/me", requireAuth, async (req, res, next) => {
   }
 });
 
+
+app.get("/users/search", requireAuth, async (req, res, next) => {
+  try {
+    const q = String(req.query.q || "").trim().replace(/^@/, "").toLowerCase();
+    if (q.length < 2) return res.json({ users: [] });
+    const result = await pool.query(
+      "SELECT id, username, display_name, created_at FROM users WHERE username LIKE $1 AND id <> $2 ORDER BY username LIMIT 20",
+      [q.replace(/[\\%_]/g, "\\app.use((error, _req, res, _next) => {") + "%", req.auth.sub]
+    );
+    res.json({ users: result.rows.map(publicUser) });
+  } catch (error) { next(error); }
+});
+
+app.get("/conversations", requireAuth, async (req, res, next) => {
+  try {
+    const result = await pool.query(`
+      SELECT c.id, c.created_at,
+        COALESCE(json_agg(json_build_object('id', u.id, 'username', u.username, 'displayName', u.display_name))
+          FILTER (WHERE u.id <> $1), '[]'::json) AS participants,
+        (SELECT body FROM messages m WHERE m.conversation_id = c.id ORDER BY m.created_at DESC LIMIT 1) AS last_message,
+        (SELECT created_at FROM messages m WHERE m.conversation_id = c.id ORDER BY m.created_at DESC LIMIT 1) AS last_message_at
+      FROM conversations c
+      JOIN conversation_members mine ON mine.conversation_id = c.id AND mine.user_id = $1
+      JOIN conversation_members cm ON cm.conversation_id = c.id
+      JOIN users u ON u.id = cm.user_id
+      GROUP BY c.id ORDER BY COALESCE((SELECT MAX(created_at) FROM messages WHERE conversation_id=c.id), c.created_at) DESC
+    `, [req.auth.sub]);
+    res.json({ conversations: result.rows });
+  } catch (error) { next(error); }
+});
+
+app.post("/conversations/direct", requireAuth, async (req, res, next) => {
+  const client = await pool.connect();
+  try {
+    const username = String(req.body.username || "").trim().replace(/^@/, "").toLowerCase();
+    if (!usernamePattern.test(username)) return res.status(400).json({ error: "Укажи корректный никнейм." });
+    const target = await client.query("SELECT id FROM users WHERE username=$1", [username]);
+    if (!target.rows[0]) return res.status(404).json({ error: "Пользователь не найден." });
+    const otherId = target.rows[0].id;
+    if (String(otherId) === String(req.auth.sub)) return res.status(400).json({ error: "Нельзя создать диалог с самим собой." });
+    await client.query("BEGIN");
+    const existing = await client.query(`
+      SELECT c.id FROM conversations c
+      JOIN conversation_members a ON a.conversation_id=c.id AND a.user_id=$1
+      JOIN conversation_members b ON b.conversation_id=c.id AND b.user_id=$2
+      WHERE (SELECT COUNT(*) FROM conversation_members WHERE conversation_id=c.id)=2
+      LIMIT 1
+    `, [req.auth.sub, otherId]);
+    let conversationId;
+    if (existing.rows[0]) conversationId = existing.rows[0].id;
+    else {
+      const created = await client.query("INSERT INTO conversations DEFAULT VALUES RETURNING id");
+      conversationId = created.rows[0].id;
+      await client.query("INSERT INTO conversation_members (conversation_id,user_id) VALUES ($1,$2),($1,$3)", [conversationId, req.auth.sub, otherId]);
+    }
+    await client.query("COMMIT");
+    res.status(200).json({ conversationId });
+  } catch (error) {
+    await client.query("ROLLBACK").catch(() => {});
+    next(error);
+  } finally { client.release(); }
+});
+
+app.get("/conversations/:id/messages", requireAuth, async (req, res, next) => {
+  try {
+    const id = req.params.id;
+    const member = await pool.query("SELECT 1 FROM conversation_members WHERE conversation_id=$1 AND user_id=$2", [id, req.auth.sub]);
+    if (!member.rowCount) return res.status(404).json({ error: "Диалог не найден." });
+    const result = await pool.query(`
+      SELECT m.id, m.body, m.created_at, u.id AS sender_id, u.username, u.display_name
+      FROM messages m JOIN users u ON u.id=m.sender_id
+      WHERE m.conversation_id=$1 ORDER BY m.created_at ASC LIMIT 200
+    `, [id]);
+    res.json({ messages: result.rows });
+  } catch (error) { next(error); }
+});
+
+app.post("/conversations/:id/messages", requireAuth, async (req, res, next) => {
+  try {
+    const body = String(req.body.body || "").trim();
+    if (!body || body.length > 4000) return res.status(400).json({ error: "Сообщение должно содержать от 1 до 4000 символов." });
+    const member = await pool.query("SELECT 1 FROM conversation_members WHERE conversation_id=$1 AND user_id=$2", [req.params.id, req.auth.sub]);
+    if (!member.rowCount) return res.status(404).json({ error: "Диалог не найден." });
+    const result = await pool.query(
+      "INSERT INTO messages (conversation_id,sender_id,body) VALUES ($1,$2,$3) RETURNING id,body,created_at",
+      [req.params.id, req.auth.sub, body]
+    );
+    res.status(201).json({ message: result.rows[0] });
+  } catch (error) { next(error); }
+});
+
 app.use((error, _req, res, _next) => {
   console.error(error);
   res.status(500).json({ error: "Внутренняя ошибка сервера." });
