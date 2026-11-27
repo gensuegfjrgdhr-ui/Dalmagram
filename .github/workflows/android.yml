@@ -4,6 +4,8 @@ on:
     branches: [main]
     paths:
       - "app/**"
+      - "backend/**"
+      - "web/**"
       - "*.gradle.kts"
       - ".github/workflows/android.yml"
   pull_request:
@@ -11,6 +13,31 @@ on:
   workflow_dispatch:
 
 jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Check backend JavaScript
+        run: node --check backend/server.js
+      - name: Check inline website scripts
+        run: |
+          node <<'NODE'
+          const fs = require("fs");
+          const vm = require("vm");
+          for (const file of ["web/index.html", "web/messenger.html"]) {
+            const html = fs.readFileSync(file, "utf8");
+            const scripts = [...html.matchAll(/<script(?![^>]*\\bsrc=)[^>]*>([\\s\\S]*?)<\\/script>/gi)];
+            for (const [index, match] of scripts.entries()) {
+              if (match[1].trim()) new vm.Script(match[1], { filename: file + "#script-" + index });
+            }
+            console.log("Validated " + file);
+          }
+          NODE
   assemble:
     runs-on: ubuntu-latest
     steps:
