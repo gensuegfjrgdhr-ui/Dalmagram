@@ -214,6 +214,20 @@ app.post("/conversations/:id/messages", requireAuth, async (req, res, next) => {
   } catch (error) { next(error); }
 });
 
+
+app.patch("/conversations/:id/messages/:messageId", requireAuth, async (req, res, next) => {
+  try {
+    const body = String(req.body.body || "").trim();
+    if (!body || body.length > 4000) return res.status(400).json({ error: "Сообщение должно содержать от 1 до 4000 символов." });
+    const result = await pool.query(
+      "UPDATE messages SET body=$1 WHERE id=$2 AND conversation_id=$3 AND sender_id=$4 RETURNING id, body, created_at",
+      [body, req.params.messageId, req.params.id, req.auth.sub]
+    );
+    if (!result.rows[0]) return res.status(404).json({ error: "Сообщение не найдено или принадлежит другому пользователю." });
+    res.json({ message: result.rows[0] });
+  } catch (error) { next(error); }
+});
+
 app.use((error, _req, res, _next) => {
   console.error(error);
   res.status(500).json({ error: "Внутренняя ошибка сервера." });
