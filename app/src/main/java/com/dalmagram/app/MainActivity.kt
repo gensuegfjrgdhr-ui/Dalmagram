@@ -9,16 +9,28 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.AndroidView
 
 private const val DALMAGRAM_URL = "https://gensuegfjrgdhr-ui.github.io/Dalmagram/"
-private const val MEDIA_PERMISSION_REQUEST = 4102
 
 class MainActivity : androidx.activity.ComponentActivity() {
     private var pendingMediaRequest: PermissionRequest? = null
+    private val mediaPermissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { results ->
+            val request = pendingMediaRequest
+            pendingMediaRequest = null
+            if (request != null) {
+                val audioOk = PermissionRequest.RESOURCE_AUDIO_CAPTURE !in request.resources ||
+                    checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+                val videoOk = PermissionRequest.RESOURCE_VIDEO_CAPTURE !in request.resources ||
+                    checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+                if (audioOk && videoOk) request.grant(request.resources) else request.deny()
+            }
+        }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -56,7 +68,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
                                         request.grant(request.resources)
                                     } else {
                                         pendingMediaRequest = request
-                                        requestPermissions(needed.distinct().toTypedArray(), MEDIA_PERMISSION_REQUEST)
+                                        mediaPermissionLauncher.launch(needed.distinct().toTypedArray())
                                     }
                                 }
                             }
@@ -68,22 +80,5 @@ class MainActivity : androidx.activity.ComponentActivity() {
                 update = { webView = it }
             )
         }
-    }
-
-    @Deprecated("Deprecated in Android")
-    override fun onRequestPermissionsResult(
-        requestCode: Int,
-        permissions: Array<out String>,
-        grantResults: IntArray
-    ) {
-        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode != MEDIA_PERMISSION_REQUEST) return
-        val request = pendingMediaRequest ?: return
-        pendingMediaRequest = null
-        val audioOk = PermissionRequest.RESOURCE_AUDIO_CAPTURE !in request.resources ||
-            checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-        val videoOk = PermissionRequest.RESOURCE_VIDEO_CAPTURE !in request.resources ||
-            checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
-        if (audioOk && videoOk) request.grant(request.resources) else request.deny()
     }
 }
