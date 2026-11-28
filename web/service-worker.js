@@ -1,4 +1,4 @@
-const CACHE_NAME = "dalmagram-shell-v1";
+const CACHE_NAME = "dalmagram-shell-v2";
 const ASSETS = ["./", "./index.html", "./messenger.html", "./config.js", "./manifest.webmanifest", "./icon.svg"];
 self.addEventListener("install", event => {
   event.waitUntil(caches.open(CACHE_NAME).then(cache => cache.addAll(ASSETS)).then(() => self.skipWaiting()));
