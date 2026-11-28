@@ -17,6 +17,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 
 private const val DALMAGRAM_URL = "https://gensuegfjrgdhr-ui.github.io/Dalmagram/"
 
+// WebView media capture permissions are requested through the AndroidX Activity Result API.
 class MainActivity : androidx.activity.ComponentActivity() {
     private var pendingMediaRequest: PermissionRequest? = null
     private val mediaPermissionLauncher =
