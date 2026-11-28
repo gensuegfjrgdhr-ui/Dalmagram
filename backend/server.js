@@ -21,8 +21,8 @@ const pool = new Pool({
 
 app.disable("x-powered-by");
 app.use(helmet());
-app.use(cors({ origin: process.env.CORS_ORIGIN ? process.env.CORS_ORIGIN.split(",") : false }));
-app.use(express.json({ limit: "16kb" }));
+app.use(cors({ origin: process.env.CORS_ORIGIN ? process.env.CORS_ORIGIN.split(",") : true }));
+app.use(express.json({ limit: "4mb" }));
 
 const authLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
@@ -192,7 +192,7 @@ app.get("/conversations/:id/messages", requireAuth, async (req, res, next) => {
     const member = await pool.query("SELECT 1 FROM conversation_members WHERE conversation_id=$1 AND user_id=$2", [id, req.auth.sub]);
     if (!member.rowCount) return res.status(404).json({ error: "Диалог не найден." });
     const result = await pool.query(`
-      SELECT m.id, m.body, m.created_at, u.id AS sender_id, u.username, u.display_name
+      SELECT m.id, m.body, m.message_type, m.media_data, m.created_at, u.id AS sender_id, u.username, u.display_name
       FROM messages m JOIN users u ON u.id=m.sender_id
       WHERE m.conversation_id=$1 ORDER BY m.created_at ASC LIMIT 200
     `, [id]);
@@ -203,12 +203,19 @@ app.get("/conversations/:id/messages", requireAuth, async (req, res, next) => {
 app.post("/conversations/:id/messages", requireAuth, async (req, res, next) => {
   try {
     const body = String(req.body.body || "").trim();
-    if (!body || body.length > 4000) return res.status(400).json({ error: "Сообщение должно содержать от 1 до 4000 символов." });
+    const messageType = String(req.body.messageType || "text");
+    const mediaData = req.body.mediaData == null ? null : String(req.body.mediaData);
+    if (!["text", "voice", "video"].includes(messageType)) return res.status(400).json({ error: "Неизвестный тип сообщения." });
+    if (messageType === "text" && (!body || body.length > 4000)) return res.status(400).json({ error: "Сообщение должно содержать от 1 до 4000 символов." });
+    if (messageType !== "text") {
+      const expected = messageType === "video" ? /^data:video\/(webm|mp4);base64,[A-Za-z0-9+/]+=*$/ : /^data:audio\/(webm|mp4|ogg);base64,[A-Za-z0-9+/]+=*$/;
+      if (!mediaData || mediaData.length > 3500000 || !expected.test(mediaData)) return res.status(400).json({ error: "Запись не подходит по формату или слишком большая." });
+    }
     const member = await pool.query("SELECT 1 FROM conversation_members WHERE conversation_id=$1 AND user_id=$2", [req.params.id, req.auth.sub]);
     if (!member.rowCount) return res.status(404).json({ error: "Диалог не найден." });
     const result = await pool.query(
-      "INSERT INTO messages (conversation_id,sender_id,body) VALUES ($1,$2,$3) RETURNING id,body,created_at",
-      [req.params.id, req.auth.sub, body]
+      "INSERT INTO messages (conversation_id,sender_id,body,message_type,media_data) VALUES ($1,$2,$3,$4,$5) RETURNING id,body,message_type,created_at",
+      [req.params.id, req.auth.sub, body || (messageType === "video" ? "Видеосообщение" : "Голосовое сообщение"), messageType, mediaData]
     );
     res.status(201).json({ message: result.rows[0] });
   } catch (error) { next(error); }
@@ -238,6 +245,8 @@ const initSql =
   "CREATE TABLE IF NOT EXISTS conversations (id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW());" +
   "CREATE TABLE IF NOT EXISTS conversation_members (conversation_id BIGINT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE, joined_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), PRIMARY KEY (conversation_id, user_id));" +
   "CREATE TABLE IF NOT EXISTS messages (id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY, conversation_id BIGINT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, sender_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE, body VARCHAR(4000) NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW());" +
+  "ALTER TABLE messages ADD COLUMN IF NOT EXISTS message_type VARCHAR(12) NOT NULL DEFAULT 'text';" +
+  "ALTER TABLE messages ADD COLUMN IF NOT EXISTS media_data TEXT;" +
   "CREATE INDEX IF NOT EXISTS conversation_members_user_idx ON conversation_members(user_id, conversation_id);" +
   "CREATE INDEX IF NOT EXISTS messages_conversation_created_idx ON messages(conversation_id, created_at);";
 pool.query(initSql).then(() => {
